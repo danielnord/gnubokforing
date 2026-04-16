@@ -246,9 +246,19 @@ async function ensureFiscalPeriod(
     return overlapping[0].id
   }
 
-  // Create new fiscal period
-  const startYear = parseInt(startDate.substring(0, 4), 10)
-  const endYear = parseInt(endDate.substring(0, 4), 10)
+  // Snap to month boundaries to satisfy DB check constraints
+  // `fiscal_period_start_first_of_month` / `fiscal_period_end_last_of_month`.
+  // Widen the period to fully contain the SIE range so no transactions fall
+  // outside (relevant for förkortat/förlängt räkenskapsår at incorporation).
+  const periodStart = `${startDate.substring(0, 7)}-01`
+  const [endYearStr, endMonthStr] = endDate.split('-')
+  const endYearNum = parseInt(endYearStr, 10)
+  const endMonthNum = parseInt(endMonthStr, 10)
+  const lastDay = new Date(endYearNum, endMonthNum, 0).getDate()
+  const periodEnd = `${endYearStr}-${endMonthStr}-${String(lastDay).padStart(2, '0')}`
+
+  const startYear = parseInt(periodStart.substring(0, 4), 10)
+  const endYear = parseInt(periodEnd.substring(0, 4), 10)
   const name = startYear === endYear
     ? `Räkenskapsår ${startYear}`
     : `Räkenskapsår ${startYear}/${endYear}`
@@ -258,8 +268,8 @@ async function ensureFiscalPeriod(
     .insert({
       company_id: companyId,
       name,
-      period_start: startDate,
-      period_end: endDate,
+      period_start: periodStart,
+      period_end: periodEnd,
       is_closed: false,
       opening_balances_set: false,
     })
