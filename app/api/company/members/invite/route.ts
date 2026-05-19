@@ -136,7 +136,7 @@ export async function POST(request: Request) {
   }
 
   // Send email
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3007'
   const emailService = getEmailService()
   if (emailService.isConfigured()) {
     const inviteUrl = `${appUrl}/invite/${token}`

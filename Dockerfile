@@ -57,8 +57,8 @@ COPY --chmod=755 docker-entrypoint.sh ./docker-entrypoint.sh
 
 USER nextjs
 
-EXPOSE 3000
-ENV PORT=3000
+EXPOSE 3007
+ENV PORT=3007
 ENV HOSTNAME=0.0.0.0
 
 ENTRYPOINT ["./docker-entrypoint.sh"]

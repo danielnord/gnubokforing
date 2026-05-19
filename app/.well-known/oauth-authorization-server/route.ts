@@ -5,7 +5,7 @@ import { NextResponse } from 'next/server'
  * Tells MCP clients where the authorize/token endpoints are.
  */
 export async function GET() {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3007'
 
   return NextResponse.json({
     issuer: appUrl,

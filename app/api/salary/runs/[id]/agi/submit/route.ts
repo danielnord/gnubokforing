@@ -84,7 +84,7 @@ export async function POST(
   //
   // This endpoint kicks off step 1 and returns the info needed for step 2+.
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3007'
 
   try {
     // Call the extension's draft endpoint internally

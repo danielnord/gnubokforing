@@ -67,9 +67,9 @@ if [ -n "$service_key" ]; then
   sed -i.bak "s|your-service-role-key|${service_key}|" .env && rm -f .env.bak
 fi
 
-printf "NEXT_PUBLIC_APP_URL [http://localhost:3000]: "
+printf "NEXT_PUBLIC_APP_URL [http://localhost:3007]: "
 read -r app_url
-app_url="${app_url:-http://localhost:3000}"
+app_url="${app_url:-http://localhost:3007}"
 sed -i.bak "s|https://your-domain.com|${app_url}|" .env && rm -f .env.bak
 
 echo ""

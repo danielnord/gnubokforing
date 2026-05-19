@@ -3,12 +3,12 @@ services:
     image: ghcr.io/erp-mafia/gnubok:latest
     env_file: .env
     ports:
-      - "${PORT:-3000}:3000"
+      - "${PORT:-3007}:3007"
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:3007/api/health"]
       interval: 30s
       timeout: 5s
       start_period: 10s
@@ -23,7 +23,7 @@ services:
         condition: service_healthy
     environment:
       - CRON_SECRET=${CRON_SECRET}
-      - APP_URL=http://app:3000
+      - APP_URL=http://app:3007
     volumes:
       - ./docker/crontab.self-hosted:/etc/supercronic/crontab:ro
     restart: unless-stopped

@@ -6,10 +6,10 @@
   "scripts": {
     "setup:extensions": "npx tsx scripts/generate-extension-registry.ts",
     "predev": "npm run setup:extensions",
-    "dev": "next dev",
+    "dev": "next dev -p 3007",
     "prebuild": "npm run setup:extensions",
     "build": "next build",
-    "start": "next start",
+    "start": "next start -p 3007",
     "lint": "eslint",
     "test": "vitest run"
   },
