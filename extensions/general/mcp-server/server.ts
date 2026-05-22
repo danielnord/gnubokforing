@@ -1750,6 +1750,361 @@ const tools: McpTool[] = [
     },
   },
 
+  // ── Booking Template Library ─────────────────────────────────
+
+  {
+    name: 'gnubok_list_booking_templates',
+    description:
+      'List booking templates (bokföringsmallar) — reusable journal entry recipes for common ' +
+      'scenarios like EU reverse charge, tax account postings, private transfers, year-end entries. ' +
+      'Includes system templates (visible to all users) plus company- and team-scoped templates.\n\n' +
+      'Args:\n' +
+      '  - category (string, optional): Filter by category. One of: eu_trade, tax_account, private_transfer, salary, representation, year_end, vat, financial, other\n' +
+      '  - entity_type (string, optional): Filter by applicability: all, enskild_firma, aktiebolag\n' +
+      '  - include_system (boolean, optional): Include system-provided templates (default: true)\n\n' +
+      'Returns JSON: { templates: [{ id, name, description, category, entity_type, lines, is_system, scope }], count }',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: { type: 'string', description: 'Filter by category' },
+        entity_type: { type: 'string', description: 'Filter by entity type' },
+        include_system: { type: 'boolean', description: 'Include system templates (default: true)' },
+      },
+    },
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async execute(args, companyId, _userId, supabase) {
+      const includeSystem = args.include_system !== false
+      const category = args.category as string | undefined
+      const entityType = args.entity_type as string | undefined
+
+      let query = supabase
+        .from('booking_template_library')
+        .select('id, name, description, category, entity_type, lines, is_system, company_id, team_id, created_at')
+        .eq('is_active', true)
+
+      if (includeSystem) {
+        query = query.or(`is_system.eq.true,company_id.eq.${companyId}`)
+      } else {
+        query = query.eq('company_id', companyId)
+      }
+
+      if (category) query = query.eq('category', category)
+      if (entityType) query = query.eq('entity_type', entityType)
+
+      const { data, error } = await query
+        .order('is_system', { ascending: false })
+        .order('category')
+        .order('name')
+
+      if (error) throw new Error(`Database error: ${error.message}`)
+
+      const templates = (data ?? []).map((t) => ({
+        id: t.id,
+        name: t.name,
+        description: t.description,
+        category: t.category,
+        entity_type: t.entity_type,
+        lines: t.lines,
+        is_system: t.is_system,
+        scope: t.is_system ? 'system' : t.company_id ? 'company' : 'team',
+        created_at: t.created_at,
+      }))
+
+      return { templates, count: templates.length }
+    },
+  },
+
+  {
+    name: 'gnubok_create_booking_template',
+    description:
+      'Create a new company-scoped booking template. Templates are reusable journal entry recipes ' +
+      'with lines that the user can apply when creating verifications. System templates cannot be ' +
+      'created via this tool — only company-scoped ones.\n\n' +
+      'Args:\n' +
+      '  - name (string, required): Template name (e.g. "Skogsstyrelsen utbetalning")\n' +
+      '  - description (string, optional): Human-readable description\n' +
+      '  - category (string, optional): One of: eu_trade, tax_account, private_transfer, salary, representation, year_end, vat, financial, other (default: other)\n' +
+      '  - entity_type (string, optional): all, enskild_firma, aktiebolag (default: all)\n' +
+      '  - lines (array, required): At least 2 lines. Each line: { account: "1930", label: "Företagskonto", side: "debit"|"credit", type: "business"|"vat"|"settlement", ratio?: number, vat_rate?: number }\n\n' +
+      'Returns JSON: { template: { id, name, ... } }',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Template name' },
+        description: { type: 'string', description: 'Description' },
+        category: { type: 'string', description: 'Category' },
+        entity_type: { type: 'string', description: 'Entity type applicability' },
+        lines: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              account: { type: 'string' },
+              label: { type: 'string' },
+              side: { type: 'string', enum: ['debit', 'credit'] },
+              type: { type: 'string', enum: ['business', 'vat', 'settlement'] },
+              ratio: { type: 'number' },
+              vat_rate: { type: 'number' },
+            },
+            required: ['account', 'label', 'side', 'type'],
+          },
+        },
+      },
+      required: ['name', 'lines'],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    async execute(args, companyId, userId, supabase) {
+      const VALID_CATEGORIES = ['eu_trade', 'tax_account', 'private_transfer', 'salary', 'representation', 'year_end', 'vat', 'financial', 'other'] as const
+      const VALID_ENTITY_TYPES = ['all', 'enskild_firma', 'aktiebolag'] as const
+
+      const name = String(args.name || '').trim()
+      if (!name) throw new Error('name is required')
+      if (name.length > 200) throw new Error('name must be <= 200 characters')
+
+      const description = String(args.description || '').slice(0, 2000)
+      const category = (args.category as string | undefined) ?? 'other'
+      const entityType = (args.entity_type as string | undefined) ?? 'all'
+
+      if (!VALID_CATEGORIES.includes(category as typeof VALID_CATEGORIES[number])) {
+        throw new Error(`Invalid category. Must be one of: ${VALID_CATEGORIES.join(', ')}`)
+      }
+      if (!VALID_ENTITY_TYPES.includes(entityType as typeof VALID_ENTITY_TYPES[number])) {
+        throw new Error(`Invalid entity_type. Must be one of: ${VALID_ENTITY_TYPES.join(', ')}`)
+      }
+
+      const lines = args.lines as unknown
+      if (!Array.isArray(lines) || lines.length < 2) {
+        throw new Error('lines must be an array with at least 2 entries')
+      }
+
+      for (const [i, raw] of lines.entries()) {
+        const line = raw as Record<string, unknown>
+        if (!/^\d{4}$/.test(String(line.account ?? ''))) throw new Error(`Line ${i + 1}: account must be a 4-digit BAS number`)
+        if (!String(line.label ?? '').trim()) throw new Error(`Line ${i + 1}: label is required`)
+        if (line.side !== 'debit' && line.side !== 'credit') throw new Error(`Line ${i + 1}: side must be "debit" or "credit"`)
+        if (line.type !== 'business' && line.type !== 'vat' && line.type !== 'settlement') {
+          throw new Error(`Line ${i + 1}: type must be "business", "vat", or "settlement"`)
+        }
+        if (line.ratio !== undefined && (typeof line.ratio !== 'number' || line.ratio < 0 || line.ratio > 10)) {
+          throw new Error(`Line ${i + 1}: ratio must be a number between 0 and 10`)
+        }
+        if (line.vat_rate !== undefined && (typeof line.vat_rate !== 'number' || line.vat_rate < 0 || line.vat_rate > 1)) {
+          throw new Error(`Line ${i + 1}: vat_rate must be a number between 0 and 1`)
+        }
+      }
+
+      const { data, error } = await supabase
+        .from('booking_template_library')
+        .insert({
+          company_id: companyId,
+          team_id: null,
+          created_by: userId,
+          name,
+          description,
+          category,
+          entity_type: entityType,
+          lines,
+          is_system: false,
+          is_active: true,
+        })
+        .select('id, name, description, category, entity_type, lines, is_system, created_at')
+        .single()
+
+      if (error) throw new Error(`Database error: ${error.message}`)
+
+      return { template: data }
+    },
+  },
+
+  {
+    name: 'gnubok_update_booking_template',
+    description:
+      'Update a company- or team-scoped booking template. System templates cannot be modified. ' +
+      'All fields are optional — only provided fields are updated.\n\n' +
+      'Args:\n' +
+      '  - id (string, required): Template UUID\n' +
+      '  - name (string, optional): New name\n' +
+      '  - description (string, optional): New description\n' +
+      '  - category (string, optional): eu_trade, tax_account, private_transfer, salary, representation, year_end, vat, financial, other\n' +
+      '  - entity_type (string, optional): all, enskild_firma, aktiebolag\n' +
+      '  - lines (array, optional): Replace lines entirely. At least 2 entries.\n\n' +
+      'Returns JSON: { template: { id, name, description, category, entity_type, lines, is_system } }',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Template UUID' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        category: { type: 'string' },
+        entity_type: { type: 'string' },
+        lines: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              account: { type: 'string' },
+              label: { type: 'string' },
+              side: { type: 'string', enum: ['debit', 'credit'] },
+              type: { type: 'string', enum: ['business', 'vat', 'settlement'] },
+              ratio: { type: 'number' },
+              vat_rate: { type: 'number' },
+            },
+            required: ['account', 'label', 'side', 'type'],
+          },
+        },
+      },
+      required: ['id'],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async execute(args, companyId, _userId, supabase) {
+      const VALID_CATEGORIES = ['eu_trade', 'tax_account', 'private_transfer', 'salary', 'representation', 'year_end', 'vat', 'financial', 'other'] as const
+      const VALID_ENTITY_TYPES = ['all', 'enskild_firma', 'aktiebolag'] as const
+
+      const id = String(args.id || '').trim()
+      if (!id) throw new Error('id is required')
+
+      const { data: existing, error: fetchError } = await supabase
+        .from('booking_template_library')
+        .select('id, is_system, company_id')
+        .eq('id', id)
+        .maybeSingle()
+
+      if (fetchError) throw new Error(`Database error: ${fetchError.message}`)
+      if (!existing) throw new Error('Template not found')
+      if (existing.is_system) throw new Error('System templates cannot be modified')
+      if (existing.company_id !== companyId) throw new Error('Template belongs to a different company')
+
+      const updates: Record<string, unknown> = {}
+
+      if (args.name !== undefined) {
+        const name = String(args.name).trim()
+        if (!name) throw new Error('name must not be empty')
+        if (name.length > 200) throw new Error('name must be <= 200 characters')
+        updates.name = name
+      }
+
+      if (args.description !== undefined) {
+        updates.description = String(args.description).slice(0, 2000)
+      }
+
+      if (args.category !== undefined) {
+        const category = String(args.category)
+        if (!VALID_CATEGORIES.includes(category as typeof VALID_CATEGORIES[number])) {
+          throw new Error(`Invalid category. Must be one of: ${VALID_CATEGORIES.join(', ')}`)
+        }
+        updates.category = category
+      }
+
+      if (args.entity_type !== undefined) {
+        const entityType = String(args.entity_type)
+        if (!VALID_ENTITY_TYPES.includes(entityType as typeof VALID_ENTITY_TYPES[number])) {
+          throw new Error(`Invalid entity_type. Must be one of: ${VALID_ENTITY_TYPES.join(', ')}`)
+        }
+        updates.entity_type = entityType
+      }
+
+      if (args.lines !== undefined) {
+        const lines = args.lines as unknown
+        if (!Array.isArray(lines) || lines.length < 2) {
+          throw new Error('lines must be an array with at least 2 entries')
+        }
+        for (const [i, raw] of lines.entries()) {
+          const line = raw as Record<string, unknown>
+          if (!/^\d{4}$/.test(String(line.account ?? ''))) throw new Error(`Line ${i + 1}: account must be a 4-digit BAS number`)
+          if (!String(line.label ?? '').trim()) throw new Error(`Line ${i + 1}: label is required`)
+          if (line.side !== 'debit' && line.side !== 'credit') throw new Error(`Line ${i + 1}: side must be "debit" or "credit"`)
+          if (line.type !== 'business' && line.type !== 'vat' && line.type !== 'settlement') {
+            throw new Error(`Line ${i + 1}: type must be "business", "vat", or "settlement"`)
+          }
+          if (line.ratio !== undefined && (typeof line.ratio !== 'number' || line.ratio < 0 || line.ratio > 10)) {
+            throw new Error(`Line ${i + 1}: ratio must be a number between 0 and 10`)
+          }
+          if (line.vat_rate !== undefined && (typeof line.vat_rate !== 'number' || line.vat_rate < 0 || line.vat_rate > 1)) {
+            throw new Error(`Line ${i + 1}: vat_rate must be a number between 0 and 1`)
+          }
+        }
+        updates.lines = lines
+      }
+
+      if (Object.keys(updates).length === 0) {
+        throw new Error('No fields to update — provide at least one of: name, description, category, entity_type, lines')
+      }
+
+      const { data, error } = await supabase
+        .from('booking_template_library')
+        .update(updates)
+        .eq('id', id)
+        .select('id, name, description, category, entity_type, lines, is_system, updated_at')
+        .single()
+
+      if (error) throw new Error(`Database error: ${error.message}`)
+
+      return { template: data }
+    },
+  },
+
+  {
+    name: 'gnubok_delete_booking_template',
+    description:
+      'Soft-delete a company- or team-scoped booking template by setting is_active=false. ' +
+      'System templates cannot be deleted.\n\n' +
+      'Args:\n' +
+      '  - id (string, required): Template UUID\n\n' +
+      'Returns JSON: { success: true, id }',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Template UUID' },
+      },
+      required: ['id'],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async execute(args, companyId, _userId, supabase) {
+      const id = String(args.id || '').trim()
+      if (!id) throw new Error('id is required')
+
+      const { data: existing, error: fetchError } = await supabase
+        .from('booking_template_library')
+        .select('id, is_system, company_id')
+        .eq('id', id)
+        .maybeSingle()
+
+      if (fetchError) throw new Error(`Database error: ${fetchError.message}`)
+      if (!existing) throw new Error('Template not found')
+      if (existing.is_system) throw new Error('System templates cannot be deleted')
+      if (existing.company_id !== companyId) throw new Error('Template belongs to a different company')
+
+      const { error } = await supabase
+        .from('booking_template_library')
+        .update({ is_active: false })
+        .eq('id', id)
+
+      if (error) throw new Error(`Database error: ${error.message}`)
+
+      return { success: true, id }
+    },
+  },
+
   {
     name: 'gnubok_suggest_categories',
     description:

@@ -50,6 +50,10 @@ export const TOOL_SCOPE_MAP: Record<string, ApiKeyScope> = {
   gnubok_get_counterparty_templates:      'transactions:read',
   gnubok_upsert_counterparty_template:    'transactions:write',
   gnubok_delete_counterparty_template:    'transactions:write',
+  gnubok_list_booking_templates:          'reports:read',
+  gnubok_create_booking_template:         'transactions:write',
+  gnubok_update_booking_template:         'transactions:write',
+  gnubok_delete_booking_template:         'transactions:write',
   gnubok_suggest_categories:              'transactions:read',
   gnubok_match_transaction_to_invoice:    'transactions:write',
   // Customers
