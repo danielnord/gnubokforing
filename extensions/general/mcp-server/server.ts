@@ -2049,13 +2049,21 @@ const tools: McpTool[] = [
     async execute(_args, companyId, userId, supabase) {
       const { data, error } = await supabase
         .from('fiscal_periods')
-        .select('id, name, period_start, period_end, status')
+        .select('id, name, period_start, period_end, is_closed, locked_at')
         .eq('company_id', companyId)
         .order('period_start', { ascending: false })
 
       if (error) throw new Error(`Database error: ${error.message}`)
 
-      return { periods: data ?? [], count: data?.length ?? 0 }
+      const periods = (data ?? []).map((p) => ({
+        id: p.id,
+        name: p.name,
+        period_start: p.period_start,
+        period_end: p.period_end,
+        status: p.is_closed ? 'closed' : p.locked_at ? 'locked' : 'active',
+      }))
+
+      return { periods, count: periods.length }
     },
   },
 
