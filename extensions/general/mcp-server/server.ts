@@ -9,7 +9,7 @@ import {
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildMappingResultFromCategory } from '@/lib/bookkeeping/category-mapping'
 import { createTransactionJournalEntry } from '@/lib/bookkeeping/transaction-entries'
-import { upsertCounterpartyTemplate, findCounterpartyTemplatesBatch, formatCounterpartyName } from '@/lib/bookkeeping/counterparty-templates'
+import { upsertCounterpartyTemplate, findCounterpartyTemplatesBatch, formatCounterpartyName, insertOrUpdateTemplate, calculateConfidence } from '@/lib/bookkeeping/counterparty-templates'
 import { eventBus } from '@/lib/events/bus'
 import { getVatRules, getAvailableVatRates } from '@/lib/invoices/vat-rules'
 import { fetchExchangeRate, convertToSEK } from '@/lib/currency/riksbanken'
@@ -1636,6 +1636,117 @@ const tools: McpTool[] = [
         })),
         count: data?.length ?? 0,
       }
+    },
+  },
+
+  {
+    name: 'gnubok_upsert_counterparty_template',
+    description:
+      'Create or update a counterparty categorization template. Matches by counterparty_name. ' +
+      'If a template exists, accounts/VAT/category are updated; otherwise a new one is inserted with ' +
+      'source="user_approved" and occurrence_count=1.\n\n' +
+      'Args:\n' +
+      '  - counterparty_name (string, required): Normalized canonical name (e.g. "Skogsstyrelsen")\n' +
+      '  - debit_account (string, required): BAS account number (e.g. "1973")\n' +
+      '  - credit_account (string, required): BAS account number (e.g. "3011")\n' +
+      '  - vat_treatment (string, optional): standard_25, reduced_12, reduced_6, reverse_charge, export, exempt\n' +
+      '  - vat_account (string, optional): VAT account (e.g. "2641")\n' +
+      '  - category (string, optional): TransactionCategory for reverse lookup\n' +
+      '  - aliases (string[], optional): Raw name variants seen for this counterparty\n\n' +
+      'Returns JSON: { template: { id, counterparty_name, debit_account, credit_account, vat_treatment, category }, created: boolean }',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        counterparty_name: { type: 'string', description: 'Canonical counterparty name' },
+        debit_account: { type: 'string', description: 'BAS debit account (4 digits)' },
+        credit_account: { type: 'string', description: 'BAS credit account (4 digits)' },
+        vat_treatment: { type: 'string', description: 'VAT treatment' },
+        vat_account: { type: 'string', description: 'VAT account' },
+        category: { type: 'string', description: 'TransactionCategory' },
+        aliases: { type: 'array', items: { type: 'string' }, description: 'Name variants' },
+      },
+      required: ['counterparty_name', 'debit_account', 'credit_account'],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async execute(args, companyId, _userId, supabase) {
+      const counterpartyName = String(args.counterparty_name || '').trim()
+      const debitAccount = String(args.debit_account || '').trim()
+      const creditAccount = String(args.credit_account || '').trim()
+      if (!counterpartyName) throw new Error('counterparty_name is required')
+      if (!/^\d{4}$/.test(debitAccount)) throw new Error('debit_account must be a 4-digit BAS account number')
+      if (!/^\d{4}$/.test(creditAccount)) throw new Error('credit_account must be a 4-digit BAS account number')
+
+      const { data: existing } = await supabase
+        .from('categorization_templates')
+        .select('*')
+        .eq('company_id', companyId)
+        .eq('counterparty_name', counterpartyName)
+        .maybeSingle()
+
+      await insertOrUpdateTemplate(supabase, companyId, {
+        counterpartyName,
+        aliases: Array.isArray(args.aliases) ? (args.aliases as string[]) : [],
+        debitAccount,
+        creditAccount,
+        vatTreatment: (args.vat_treatment as string | undefined) ?? null,
+        vatAccount: (args.vat_account as string | undefined) ?? null,
+        category: (args.category as string | undefined) ?? null,
+        occurrenceCount: 1,
+        confidence: calculateConfidence(1),
+        lastSeenDate: new Date().toISOString().slice(0, 10),
+        source: 'user_approved',
+      }, existing as never)
+
+      const { data: template } = await supabase
+        .from('categorization_templates')
+        .select('id, counterparty_name, debit_account, credit_account, vat_treatment, vat_account, category, occurrence_count, confidence, source')
+        .eq('company_id', companyId)
+        .eq('counterparty_name', counterpartyName)
+        .single()
+
+      return { template, created: !existing }
+    },
+  },
+
+  {
+    name: 'gnubok_delete_counterparty_template',
+    description:
+      'Soft-delete a counterparty categorization template by setting is_active=false. ' +
+      'The template will no longer match new transactions but historical references remain intact.\n\n' +
+      'Args:\n' +
+      '  - id (string, required): Template UUID from gnubok_get_counterparty_templates\n\n' +
+      'Returns JSON: { success: true, id }',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Template UUID' },
+      },
+      required: ['id'],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    async execute(args, companyId, _userId, supabase) {
+      const id = String(args.id || '').trim()
+      if (!id) throw new Error('id is required')
+
+      const { error } = await supabase
+        .from('categorization_templates')
+        .update({ is_active: false })
+        .eq('id', id)
+        .eq('company_id', companyId)
+
+      if (error) throw new Error(`Database error: ${error.message}`)
+
+      return { success: true, id }
     },
   },
 

@@ -48,6 +48,8 @@ export const TOOL_SCOPE_MAP: Record<string, ApiKeyScope> = {
   gnubok_categorize_transaction:          'transactions:write',
   gnubok_receipt_matcher:                 'transactions:write',
   gnubok_get_counterparty_templates:      'transactions:read',
+  gnubok_upsert_counterparty_template:    'transactions:write',
+  gnubok_delete_counterparty_template:    'transactions:write',
   gnubok_suggest_categories:              'transactions:read',
   gnubok_match_transaction_to_invoice:    'transactions:write',
   // Customers
