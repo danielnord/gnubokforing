@@ -3,41 +3,9 @@ import { NextResponse } from 'next/server'
 import { requireCompanyId } from '@/lib/company/context'
 import { requireWritePermission } from '@/lib/auth/require-write'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { entrySignature, templateSignature } from '@/lib/bookkeeping/template-signature'
 import { z } from 'zod'
 import { validateBody } from '@/lib/api/validate'
-
-/**
- * Account number used for öres-/kronutjämning (rounding). Excluded from
- * signature matching so a template still matches an entry that picked up a
- * rounding line of a few öre.
- */
-const ROUNDING_ACCOUNT = '3740'
-
-interface SignatureLineEntry { account_number: string; debit_amount: number | string; credit_amount: number | string }
-interface SignatureLineTemplate { account: string; side: 'debit' | 'credit' }
-
-function entrySignature(lines: SignatureLineEntry[] | null | undefined): string {
-  if (!lines || !lines.length) return ''
-  const pairs = new Set<string>()
-  for (const l of lines) {
-    if (l.account_number === ROUNDING_ACCOUNT) continue
-    const debit = Number(l.debit_amount) || 0
-    const credit = Number(l.credit_amount) || 0
-    if (debit === 0 && credit === 0) continue
-    pairs.add(`${l.account_number}:${debit > credit ? 'D' : 'C'}`)
-  }
-  return Array.from(pairs).sort().join(',')
-}
-
-function templateSignature(lines: SignatureLineTemplate[] | null | undefined): string {
-  if (!lines || !lines.length) return ''
-  const pairs = new Set<string>()
-  for (const l of lines) {
-    if (l.account === ROUNDING_ACCOUNT) continue
-    pairs.add(`${l.account}:${l.side === 'debit' ? 'D' : 'C'}`)
-  }
-  return Array.from(pairs).sort().join(',')
-}
 
 const BookingTemplateLineSchema = z.object({
   account: z.string().regex(/^\d{4}$/),
