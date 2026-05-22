@@ -10,6 +10,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildMappingResultFromCategory } from '@/lib/bookkeeping/category-mapping'
 import { createTransactionJournalEntry } from '@/lib/bookkeeping/transaction-entries'
 import { upsertCounterpartyTemplate, findCounterpartyTemplatesBatch, formatCounterpartyName, insertOrUpdateTemplate, calculateConfidence } from '@/lib/bookkeeping/counterparty-templates'
+import { entrySignature, templateSignature } from '@/lib/bookkeeping/template-signature'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { eventBus } from '@/lib/events/bus'
 import { getVatRules, getAvailableVatRates } from '@/lib/invoices/vat-rules'
 import { fetchExchangeRate, convertToSEK } from '@/lib/currency/riksbanken'
@@ -1761,14 +1763,16 @@ const tools: McpTool[] = [
       'Args:\n' +
       '  - category (string, optional): Filter by category. One of: eu_trade, tax_account, private_transfer, salary, representation, year_end, vat, financial, other\n' +
       '  - entity_type (string, optional): Filter by applicability: all, enskild_firma, aktiebolag\n' +
-      '  - include_system (boolean, optional): Include system-provided templates (default: true)\n\n' +
-      'Returns JSON: { templates: [{ id, name, description, category, entity_type, lines, is_system, scope }], count }',
+      '  - include_system (boolean, optional): Include system-provided templates (default: true)\n' +
+      '  - with_usage (boolean, optional): Compute usage_count per template from posted journal entries (default: false — opt-in because it adds a full ledger scan). Result is sorted by usage_count desc when enabled.\n\n' +
+      'Returns JSON: { templates: [{ id, name, description, category, entity_type, lines, is_system, scope, usage_count? }], count }',
     inputSchema: {
       type: 'object',
       properties: {
         category: { type: 'string', description: 'Filter by category' },
         entity_type: { type: 'string', description: 'Filter by entity type' },
         include_system: { type: 'boolean', description: 'Include system templates (default: true)' },
+        with_usage: { type: 'boolean', description: 'Derive usage_count from posted journal entries (default: false)' },
       },
     },
     annotations: {
@@ -1779,6 +1783,7 @@ const tools: McpTool[] = [
     },
     async execute(args, companyId, _userId, supabase) {
       const includeSystem = args.include_system !== false
+      const withUsage = args.with_usage === true
       const category = args.category as string | undefined
       const entityType = args.entity_type as string | undefined
 
@@ -1803,17 +1808,77 @@ const tools: McpTool[] = [
 
       if (error) throw new Error(`Database error: ${error.message}`)
 
-      const templates = (data ?? []).map((t) => ({
-        id: t.id,
-        name: t.name,
-        description: t.description,
-        category: t.category,
-        entity_type: t.entity_type,
-        lines: t.lines,
-        is_system: t.is_system,
-        scope: t.is_system ? 'system' : t.company_id ? 'company' : 'team',
-        created_at: t.created_at,
-      }))
+      // Derive usage_count from posted journal entries when requested. Uses
+      // the same signature matching as the REST endpoint so MCP clients and
+      // the web UI see consistent counts. Wrapped in try/catch so a failure
+      // gracefully degrades to zero counts rather than failing the listing.
+      const sigCounts = new Map<string, number>()
+      if (withUsage) {
+        try {
+          const postedEntries = await fetchAllRows<{ id: string }>(({ from, to }) =>
+            supabase
+              .from('journal_entries')
+              .select('id')
+              .eq('company_id', companyId)
+              .eq('status', 'posted')
+              .range(from, to)
+          )
+
+          if (postedEntries.length) {
+            const entryIds = postedEntries.map((e) => e.id)
+            const CHUNK = 500
+            const linesByEntry = new Map<string, Array<{ account_number: string; debit_amount: number | string; credit_amount: number | string }>>()
+            for (let i = 0; i < entryIds.length; i += CHUNK) {
+              const slice = entryIds.slice(i, i + CHUNK)
+              const lines = await fetchAllRows<{ journal_entry_id: string; account_number: string; debit_amount: number | string; credit_amount: number | string }>(({ from, to }) =>
+                supabase
+                  .from('journal_entry_lines')
+                  .select('journal_entry_id, account_number, debit_amount, credit_amount')
+                  .in('journal_entry_id', slice)
+                  .range(from, to)
+              )
+              for (const l of lines) {
+                const arr = linesByEntry.get(l.journal_entry_id) || []
+                arr.push({ account_number: l.account_number, debit_amount: l.debit_amount, credit_amount: l.credit_amount })
+                linesByEntry.set(l.journal_entry_id, arr)
+              }
+            }
+
+            for (const lines of linesByEntry.values()) {
+              const sig = entrySignature(lines)
+              if (!sig) continue
+              sigCounts.set(sig, (sigCounts.get(sig) ?? 0) + 1)
+            }
+          }
+        } catch {
+          // fall through with empty sigCounts — templates still returned
+        }
+      }
+
+      const templates = (data ?? []).map((t) => {
+        const base = {
+          id: t.id,
+          name: t.name,
+          description: t.description,
+          category: t.category,
+          entity_type: t.entity_type,
+          lines: t.lines,
+          is_system: t.is_system,
+          scope: t.is_system ? 'system' : t.company_id ? 'company' : 'team',
+          created_at: t.created_at,
+        }
+        return withUsage
+          ? { ...base, usage_count: sigCounts.get(templateSignature(t.lines)) ?? 0 }
+          : base
+      })
+
+      if (withUsage) {
+        templates.sort((a, b) => {
+          const ca = ('usage_count' in a ? a.usage_count : 0) as number
+          const cb = ('usage_count' in b ? b.usage_count : 0) as number
+          return cb - ca
+        })
+      }
 
       return { templates, count: templates.length }
     },
