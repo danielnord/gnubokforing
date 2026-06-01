@@ -835,6 +835,13 @@ export async function importVouchers(
       sort_order: number
     }[] = []
 
+    // Stage this batch's success bookkeeping locally. We must NOT commit it to
+    // `results` until the LINES insert succeeds — otherwise a batch whose header
+    // commits but whose lines fail would be reported as created while leaving an
+    // unbalanced (line-less) posted entry behind.
+    const batchInsertedEntryIds: string[] = []
+    const batchMappings: Array<{ sourceId: string; targetNumber: number }> = []
+
     for (let i = 0; i < batch.length; i++) {
       const entryId = entries[i]?.id
       if (!entryId) continue
@@ -854,13 +861,8 @@ export async function importVouchers(
         })
       })
 
-      results.voucherNumberMapping.push({
-        sourceId: voucher.sourceId,
-        targetNumber: assignedNumber,
-      })
-
-      results.ids.push(entryId)
-      results.created++
+      batchInsertedEntryIds.push(entryId)
+      batchMappings.push({ sourceId: voucher.sourceId, targetNumber: assignedNumber })
     }
 
     // Insert all lines with retry
@@ -889,6 +891,11 @@ export async function importVouchers(
       }
 
       if (linesInserted) {
+        // Headers AND lines both succeeded — now it's safe to count the batch.
+        results.ids.push(...batchInsertedEntryIds)
+        results.voucherNumberMapping.push(...batchMappings)
+        results.created += batchInsertedEntryIds.length
+
         // Track highest voucher number only after both headers AND lines succeed,
         // to avoid counting orphaned entries with no lines as "used".
         const batchHighest = currentVoucherNumber + batchStart + batch.length - 1
@@ -912,6 +919,27 @@ export async function importVouchers(
         results.errors.push(
           `Batch ${batchNumber} rader misslyckades efter ${MAX_RETRIES + 1} försök: ${lastLinesError}`
         )
+
+        // The header rows for this batch were already inserted as 'posted', but
+        // their lines never landed — leaving unbalanced, line-less posted
+        // entries (guard rail #3 violation). Cancel them so the ledger stays
+        // consistent. We mark status='cancelled' rather than DELETE because the
+        // immutability trigger forbids deleting journal entries (BFL
+        // varaktighet); posted→cancelled is the sanctioned cleanup transition.
+        if (batchInsertedEntryIds.length > 0) {
+          const { error: cancelError } = await supabase
+            .from('journal_entries')
+            .update({ status: 'cancelled' })
+            .in('id', batchInsertedEntryIds)
+            .eq('company_id', companyId)
+            .eq('status', 'posted')
+
+          if (cancelError) {
+            results.errors.push(
+              `Kunde inte annullera ${batchInsertedEntryIds.length} radlösa verifikationer i batch ${batchNumber}: ${cancelError.message}. Kontrollera och annullera dem manuellt.`
+            )
+          }
+        }
       }
     } else {
       // No lines to insert — still count movements for vouchers with entries
