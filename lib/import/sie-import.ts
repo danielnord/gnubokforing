@@ -212,7 +212,7 @@ async function cleanupStaleImportRecords(
  * Create a fiscal period if one doesn't exist for the date range.
  * Dates are ISO strings "YYYY-MM-DD" to avoid timezone issues.
  */
-async function ensureFiscalPeriod(
+export async function ensureFiscalPeriod(
   supabase: SupabaseClient,
   companyId: string,
   startDate: string,
@@ -280,7 +280,67 @@ async function ensureFiscalPeriod(
     throw new Error(`Failed to create fiscal period: ${error?.message}`)
   }
 
+  // Wire previous_period_id so the period chain stays intact regardless of the
+  // order years are imported in. validateBalanceContinuity() (the IB↔UB safety
+  // net) treats an unlinked period as "first period — nothing to compare" and
+  // silently passes, so an unchained multi-year import would never be checked.
+  // Periods can't overlap (DB exclusion constraint), so ordering by
+  // period_start uniquely identifies the immediate predecessor/successor.
+  await linkFiscalPeriodChain(supabase, companyId, newPeriod.id, periodStart)
+
   return newPeriod.id
+}
+
+/**
+ * Link a newly created fiscal period into the previous_period_id chain by date,
+ * setting both directions so the chain is correct no matter what order periods
+ * were created in:
+ *   - the new period points back to its immediate predecessor
+ *   - the immediate successor (if any) is re-pointed to the new period
+ */
+async function linkFiscalPeriodChain(
+  supabase: SupabaseClient,
+  companyId: string,
+  newPeriodId: string,
+  newPeriodStart: string
+): Promise<void> {
+  // Immediate predecessor: largest period_start strictly before the new one.
+  const { data: predecessor } = await supabase
+    .from('fiscal_periods')
+    .select('id')
+    .eq('company_id', companyId)
+    .lt('period_start', newPeriodStart)
+    .order('period_start', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (predecessor) {
+    await supabase
+      .from('fiscal_periods')
+      .update({ previous_period_id: predecessor.id })
+      .eq('id', newPeriodId)
+      .eq('company_id', companyId)
+  }
+
+  // Immediate successor: smallest period_start strictly after the new one.
+  // Re-point it at the new period (it may previously have pointed past it, or
+  // at nothing, if this period was imported out of chronological order).
+  const { data: successor } = await supabase
+    .from('fiscal_periods')
+    .select('id')
+    .eq('company_id', companyId)
+    .gt('period_start', newPeriodStart)
+    .order('period_start', { ascending: true })
+    .limit(1)
+    .maybeSingle()
+
+  if (successor) {
+    await supabase
+      .from('fiscal_periods')
+      .update({ previous_period_id: newPeriodId })
+      .eq('id', successor.id)
+      .eq('company_id', companyId)
+  }
 }
 
 /**
