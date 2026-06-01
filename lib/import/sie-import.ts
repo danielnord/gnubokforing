@@ -413,7 +413,7 @@ export function validateIBBalance(
  * The caller must validate the IB balance first via validateIBBalance().
  * If roundingAdjustment is non-zero, it is booked explicitly to 2099 with clear text.
  */
-async function createOpeningBalanceEntry(
+export async function createOpeningBalanceEntry(
   supabase: SupabaseClient,
   companyId: string,
   userId: string,
@@ -486,13 +486,35 @@ async function createOpeningBalanceEntry(
     lines,
   })
 
+  // Register the entry as the period's opening balance source. Without this,
+  // getOpeningBalances() (lib/reports/opening-balances.ts) sees a null
+  // opening_balance_entry_id and falls back to summing every prior-dated
+  // entry as IB — while this in-period OB entry is ALSO counted as period
+  // activity (trial-balance only excludes the entry it finds via this flag).
+  // The result is double-counted opening balances that compound across each
+  // imported year. Mirrors year-end-service.ts and the Excel OB import route.
+  const { error: periodUpdateError } = await supabase
+    .from('fiscal_periods')
+    .update({
+      opening_balance_entry_id: entry.id,
+      opening_balances_set: true,
+    })
+    .eq('id', fiscalPeriodId)
+    .eq('company_id', companyId)
+
+  if (periodUpdateError) {
+    throw new Error(
+      `Failed to set opening_balance_entry_id on fiscal period: ${periodUpdateError.message}`
+    )
+  }
+
   return entry.id
 }
 
 /**
  * Create journal entries from vouchers using batch insert for performance
  */
-async function importVouchers(
+export async function importVouchers(
   supabase: SupabaseClient,
   companyId: string,
   userId: string,
