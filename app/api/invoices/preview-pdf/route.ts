@@ -2,7 +2,9 @@ import { createClient } from '@/lib/supabase/server'
 import { NextResponse } from 'next/server'
 import { renderToBuffer } from '@react-pdf/renderer'
 import { InvoicePDF } from '@/lib/invoices/pdf-template'
+import { buildInvoicePaymentQr } from '@/lib/invoices/payment-qr'
 import { getVatRules } from '@/lib/invoices/vat-rules'
+import { applyOreRounding } from '@/lib/invoices/ore-rounding'
 import { requireCompanyId } from '@/lib/company/context'
 import type { Invoice, InvoiceItem, Customer, CompanySettings, InvoiceDocumentType } from '@/types'
 
@@ -79,7 +81,9 @@ export async function POST(request: Request) {
 
   const subtotal = invoiceItems.reduce((sum, item) => sum + item.line_total, 0)
   const vatAmount = isDeliveryNote ? 0 : invoiceItems.reduce((sum, item) => sum + item.vat_amount, 0)
-  const total = isDeliveryNote ? 0 : subtotal + vatAmount
+  const { total, roundingAmount } = isDeliveryNote
+    ? { total: 0, roundingAmount: 0 }
+    : applyOreRounding(subtotal + vatAmount, currency || 'SEK', company.ore_rounding ?? true)
 
   // Derive vat_rate from items: single rate → that rate, mixed → null
   const itemRates = new Set(invoiceItems.map((item) => item.vat_rate))
@@ -104,6 +108,7 @@ export async function POST(request: Request) {
     vat_amount_sek: null,
     total,
     total_sek: null,
+    rounding_amount: roundingAmount,
     vat_treatment: vatRules.treatment,
     vat_rate: effectiveVatRate,
     moms_ruta: vatRules.momsRuta,
@@ -121,12 +126,14 @@ export async function POST(request: Request) {
   } as Invoice
 
   try {
+    const paymentQrDataUrl = await buildInvoicePaymentQr(previewInvoice, company as CompanySettings)
     const pdfBuffer = await renderToBuffer(
       InvoicePDF({
         invoice: previewInvoice,
         customer: customer as Customer,
         items: invoiceItems,
         company: company as CompanySettings,
+        paymentQrDataUrl,
       })
     )
 

@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useCallback } from 'react'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -16,6 +17,28 @@ export function PdfPrintSettings({ settings, onUpdate }: PdfPrintSettingsProps) 
   const { toast } = useToast()
   const [lateFeeText, setLateFeeText] = useState(settings.invoice_late_fee_text || '')
   const [creditTermsText, setCreditTermsText] = useState(settings.invoice_credit_terms_text || '')
+  const [lateInterest, setLateInterest] = useState(
+    settings.invoice_late_interest != null ? String(settings.invoice_late_interest) : ''
+  )
+
+  const saveLateInterest = useCallback(async (raw: string) => {
+    const value = raw.trim() === '' ? null : Number(raw.replace(',', '.'))
+    if (value !== null && (!Number.isFinite(value) || value < 0 || value > 100)) {
+      toast({ title: 'Ogiltig räntesats', description: 'Ange ett tal mellan 0 och 100.', variant: 'destructive' })
+      return
+    }
+    try {
+      const response = await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invoice_late_interest: value }),
+      })
+      if (!response.ok) throw new Error()
+      onUpdate({ invoice_late_interest: value } as Partial<CompanySettings>)
+    } catch {
+      toast({ title: 'Kunde inte spara', variant: 'destructive' })
+    }
+  }, [onUpdate, toast])
 
   const saveToggle = useCallback(async (field: string, value: boolean) => {
     try {
@@ -99,7 +122,24 @@ export function PdfPrintSettings({ settings, onUpdate }: PdfPrintSettingsProps) 
 
       <div className="space-y-4 pt-2">
         <div className="space-y-2">
-          <Label htmlFor="invoice_late_fee_text">Dröjsmålsränta</Label>
+          <Label htmlFor="invoice_late_interest">Dröjsmålsränta (% per år)</Label>
+          <Input
+            id="invoice_late_interest"
+            type="number"
+            min={0}
+            max={100}
+            step={0.1}
+            placeholder="T.ex. 12"
+            className="max-w-[10rem]"
+            value={lateInterest}
+            onChange={(e) => setLateInterest(e.target.value)}
+            onBlur={() => saveLateInterest(lateInterest)}
+          />
+          <p className="text-xs text-muted-foreground">Visas som &quot;Dröjsmålsränta: X %&quot; på fakturan. Lämna tomt för att dölja.</p>
+        </div>
+
+        <div className="space-y-2">
+          <Label htmlFor="invoice_late_fee_text">Dröjsmålsränta (fritext)</Label>
           <Textarea
             id="invoice_late_fee_text"
             rows={2}

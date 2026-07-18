@@ -4,6 +4,7 @@ import { eventBus } from '@/lib/events'
 import { ensureInitialized } from '@/lib/init'
 import { renderToBuffer } from '@react-pdf/renderer'
 import { InvoicePDF } from '@/lib/invoices/pdf-template'
+import { buildInvoicePaymentQr } from '@/lib/invoices/payment-qr'
 import { getEmailService } from '@/lib/email/service'
 import {
   generateInvoiceEmailHtml,
@@ -105,6 +106,7 @@ export async function POST(
 
   try {
     // Generate PDF
+    const paymentQrDataUrl = await buildInvoicePaymentQr(invoice as Invoice, company as CompanySettings)
     const pdfBuffer = await renderToBuffer(
       InvoicePDF({
         invoice: invoice as Invoice,
@@ -112,6 +114,7 @@ export async function POST(
         items,
         company: company as CompanySettings,
         originalInvoiceNumber,
+        paymentQrDataUrl,
       })
     )
 

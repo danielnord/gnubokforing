@@ -26,6 +26,7 @@ import {
 import { uploadDocument } from '@/lib/core/documents/document-service'
 import { renderToBuffer } from '@react-pdf/renderer'
 import { InvoicePDF } from '@/lib/invoices/pdf-template'
+import { buildInvoicePaymentQr } from '@/lib/invoices/payment-qr'
 import { createLogger } from '@/lib/logger'
 import type {
   Transaction,
@@ -543,6 +544,7 @@ async function commitSendInvoice(
     if (orig) originalInvoiceNumber = orig.invoice_number
   }
 
+  const paymentQrDataUrl = await buildInvoicePaymentQr(invoice as Invoice, company as CompanySettings)
   const pdfBuffer = await renderToBuffer(
     InvoicePDF({
       invoice: invoice as Invoice,
@@ -550,6 +552,7 @@ async function commitSendInvoice(
       items,
       company: company as CompanySettings,
       originalInvoiceNumber,
+      paymentQrDataUrl,
     })
   )
 

@@ -238,6 +238,10 @@ const styles = StyleSheet.create({
 })
 
 // Format currency
+// The built-in Helvetica font is WinAnsi-encoded: U+2212 (typographic minus
+// from sv-SE negative amounts) and U+202F (narrow no-break space) have no
+// glyph and react-pdf drops them silently — "-0,25" rendered as "0,25".
+// Substitute ASCII-safe equivalents.
 function formatCurrency(amount: number, currency: string = 'SEK'): string {
   return new Intl.NumberFormat('sv-SE', {
     style: 'currency',
@@ -245,6 +249,8 @@ function formatCurrency(amount: number, currency: string = 'SEK'): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(amount)
+    .replace(/−/g, '-')
+    .replace(/[  ]/g, ' ')
 }
 
 // Format date
@@ -252,13 +258,28 @@ function formatDate(date: string): string {
   return new Date(date).toLocaleDateString('sv-SE')
 }
 
-// Format org number
+// Format org number. Swedish org numbers are displayed as 10 digits
+// (XXXXXX-XXXX); strip the century prefix from 12-digit personnummer forms.
 function formatOrgNumber(orgNumber: string): string {
-  const cleaned = orgNumber.replace(/\D/g, '')
+  let cleaned = orgNumber.replace(/\D/g, '')
+  if (cleaned.length === 12 && (cleaned.startsWith('19') || cleaned.startsWith('20'))) {
+    cleaned = cleaned.slice(2)
+  }
   if (cleaned.length === 10) {
     return `${cleaned.slice(0, 6)}-${cleaned.slice(6)}`
   }
   return orgNumber
+}
+
+// Format Swedish VAT number. Valid form is SE + 10-digit org number + 01.
+// Data entered from a 12-digit personnummer (SE19XXXXXXXXXX01) is invalid
+// per ML — strip the century so the invoice shows a valid momsregnr.
+function formatVatNumber(vatNumber: string): string {
+  const digits = vatNumber.replace(/\D/g, '')
+  if (digits.length === 14 && (digits.startsWith('19') || digits.startsWith('20'))) {
+    return `SE${digits.slice(2)}`
+  }
+  return vatNumber
 }
 
 function getDocumentTitle(invoice: Invoice): string {
@@ -275,9 +296,11 @@ interface InvoicePDFProps {
   items: InvoiceItem[]
   company: CompanySettings
   originalInvoiceNumber?: string
+  /** Bankgirot payment QR as data URL (see lib/invoices/payment-qr.ts) */
+  paymentQrDataUrl?: string | null
 }
 
-export function InvoicePDF({ invoice, customer, items, company, originalInvoiceNumber }: InvoicePDFProps) {
+export function InvoicePDF({ invoice, customer, items, company, originalInvoiceNumber, paymentQrDataUrl }: InvoicePDFProps) {
   const isCreditNote = !!invoice.credited_invoice_id
 
   // Check if items have mixed VAT rates
@@ -301,6 +324,23 @@ export function InvoicePDF({ invoice, customer, items, company, originalInvoiceN
   const docType = (invoice as Invoice & { document_type?: InvoiceDocumentType }).document_type || 'invoice'
   const isDeliveryNote = docType === 'delivery_note'
   const isProforma = docType === 'proforma'
+
+  // Öresavrundning: new invoices store the rounding on the invoice (total is
+  // already whole kronor). Legacy invoices (rounding_amount 0, öre in total)
+  // keep the previous display-only rounding when the setting is on.
+  // Payment terms in days, derived from the invoice/due dates
+  const termsMs = new Date(invoice.due_date).getTime() - new Date(invoice.invoice_date).getTime()
+  const paymentTermsDays = Number.isFinite(termsMs) && termsMs >= 0
+    ? Math.round(termsMs / 86400000)
+    : null
+
+  const storedRounding = invoice.rounding_amount ?? 0
+  const legacyDisplayRounding =
+    storedRounding === 0 && (company.ore_rounding ?? true) && invoice.currency === 'SEK'
+      ? Math.round((Math.round(invoice.total) - invoice.total) * 100) / 100
+      : 0
+  const displayRounding = storedRounding !== 0 ? storedRounding : legacyDisplayRounding
+  const displayTotal = invoice.total + legacyDisplayRounding
 
   return (
     <Document>
@@ -328,7 +368,7 @@ export function InvoicePDF({ invoice, customer, items, company, originalInvoiceN
             {company.org_number && (
               <Text style={{ marginTop: 4 }}>Org.nr: {formatOrgNumber(company.org_number)}</Text>
             )}
-            {company.vat_number && <Text>VAT: {company.vat_number}</Text>}
+            {company.vat_number && <Text>VAT: {formatVatNumber(company.vat_number)}</Text>}
           </View>
         </View>
 
@@ -354,6 +394,24 @@ export function InvoicePDF({ invoice, customer, items, company, originalInvoiceN
               <Text style={styles.label}>Förfallodatum:</Text>
               <Text style={styles.value}>{formatDate(invoice.due_date)}</Text>
             </View>
+            {paymentTermsDays !== null && !isCreditNote && !isDeliveryNote && (
+              <View style={styles.row}>
+                <Text style={styles.label}>Betalningsvillkor:</Text>
+                <Text style={styles.value}>{paymentTermsDays} dagar</Text>
+              </View>
+            )}
+            {customer.customer_number != null && (
+              <View style={styles.row}>
+                <Text style={styles.label}>Kundnummer:</Text>
+                <Text style={styles.value}>{customer.customer_number}</Text>
+              </View>
+            )}
+            {company.invoice_late_interest != null && !isCreditNote && !isDeliveryNote && (
+              <View style={styles.row}>
+                <Text style={styles.label}>Dröjsmålsränta:</Text>
+                <Text style={styles.value}>{company.invoice_late_interest} %</Text>
+              </View>
+            )}
             {invoice.delivery_date && invoice.delivery_date !== invoice.invoice_date && (
               <View style={styles.row}>
                 <Text style={styles.label}>Leveransdatum:</Text>
@@ -400,9 +458,9 @@ export function InvoicePDF({ invoice, customer, items, company, originalInvoiceN
                 <Text>{customer.country}</Text>
               )}
               {customer.org_number && (
-                <Text style={{ marginTop: 6 }}>Org.nr: {customer.org_number}</Text>
+                <Text style={{ marginTop: 6 }}>Org.nr: {formatOrgNumber(customer.org_number)}</Text>
               )}
-              {customer.vat_number && <Text>VAT: {customer.vat_number}</Text>}
+              {customer.vat_number && <Text>VAT: {formatVatNumber(customer.vat_number)}</Text>}
             </View>
           </View>
         </View>
@@ -477,21 +535,16 @@ export function InvoicePDF({ invoice, customer, items, company, originalInvoiceN
                 <Text style={styles.totalValue}>{formatCurrency(invoice.vat_amount, invoice.currency)}</Text>
               </View>
             )}
-            <View style={styles.grandTotal}>
-              <Text style={styles.grandTotalLabel}>{isCreditNote ? 'Att kreditera:' : 'Att betala:'}</Text>
-              <Text style={styles.grandTotalValue}>{formatCurrency(
-                (company.ore_rounding ?? true) && invoice.currency === 'SEK'
-                  ? Math.round(invoice.total)
-                  : invoice.total,
-                invoice.currency
-              )}</Text>
-            </View>
-            {(company.ore_rounding ?? true) && invoice.currency === 'SEK' && Math.round(invoice.total) !== invoice.total && (
+            {displayRounding !== 0 && (
               <View style={styles.totalRow}>
-                <Text style={[styles.totalLabel, { fontSize: 8 }]}>Öresavrundning:</Text>
-                <Text style={[styles.totalValue, { fontSize: 8 }]}>{formatCurrency(Math.round(invoice.total) - invoice.total, 'SEK')}</Text>
+                <Text style={styles.totalLabel}>Öresavrundning:</Text>
+                <Text style={styles.totalValue}>{formatCurrency(displayRounding, 'SEK')}</Text>
               </View>
             )}
+            <View style={styles.grandTotal}>
+              <Text style={styles.grandTotalLabel}>{isCreditNote ? 'Att kreditera:' : 'Att betala:'}</Text>
+              <Text style={styles.grandTotalValue}>{formatCurrency(displayTotal, invoice.currency)}</Text>
+            </View>
             {invoice.currency !== 'SEK' && invoice.total_sek && (
               <View style={{ marginTop: 8 }}>
                 {invoice.vat_amount_sek != null && invoice.vat_amount_sek !== 0 && (
@@ -520,7 +573,14 @@ export function InvoicePDF({ invoice, customer, items, company, originalInvoiceN
 
         {/* Payment information - not shown for credit notes, proformas, or delivery notes */}
         {!isCreditNote && !isProforma && !isDeliveryNote && (
-          <View style={styles.paymentSection}>
+          <View style={[styles.paymentSection, { position: 'relative' }]}>
+            {paymentQrDataUrl && (
+              <View style={{ position: 'absolute', top: 10, right: 10, alignItems: 'center' }}>
+                {/* eslint-disable-next-line jsx-a11y/alt-text */}
+                <Image src={paymentQrDataUrl} style={{ width: 70, height: 70 }} />
+                <Text style={{ fontSize: 7, color: '#666', marginTop: 2 }}>Scanna i bankapp</Text>
+              </View>
+            )}
             <Text style={styles.paymentTitle}>Betalningsinformation</Text>
             {company.bank_name && (
               <View style={styles.paymentRow}>
@@ -611,7 +671,7 @@ export function InvoicePDF({ invoice, customer, items, company, originalInvoiceN
             {company.trade_name && company.company_name ? ` (${company.company_name})` : ''}
             {company.org_number ? ` | Org.nr: ${formatOrgNumber(company.org_number)}` : ''}
             {company.f_skatt ? ' | Godkänd för F-skatt' : ''}
-            {company.vat_number ? ` | Momsreg.nr: ${company.vat_number}` : ''}
+            {company.vat_number ? ` | Momsreg.nr: ${formatVatNumber(company.vat_number)}` : ''}
           </Text>
         </View>
       </Page>

@@ -393,6 +393,7 @@ export const UpdateSettingsSchema = z.object({
   invoice_show_bankgiro: z.boolean().optional(),
   invoice_show_plusgiro: z.boolean().optional(),
   invoice_late_fee_text: z.string().nullable().optional(),
+  invoice_late_interest: z.number().min(0).max(100).nullable().optional(),
   invoice_credit_terms_text: z.string().nullable().optional(),
 }).refine(
   (data) => {

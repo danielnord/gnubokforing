@@ -201,6 +201,7 @@ export interface CompanySettings {
   invoice_show_plusgiro: boolean
   invoice_late_fee_text: string | null
   invoice_credit_terms_text: string | null
+  invoice_late_interest: number | null
 
   // Logo
   logo_url: string | null
@@ -378,6 +379,9 @@ export interface Customer {
 
   // Payment
   default_payment_terms: number  // Days
+
+  // Sequential per-company customer number (assigned by DB trigger)
+  customer_number: number | null
 
   // Notes
   notes: string | null
