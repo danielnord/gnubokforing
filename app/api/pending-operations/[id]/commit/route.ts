@@ -8,6 +8,7 @@ import { buildMappingResultFromCategory } from '@/lib/bookkeeping/category-mappi
 import { createTransactionJournalEntry } from '@/lib/bookkeeping/transaction-entries'
 import { upsertCounterpartyTemplate } from '@/lib/bookkeeping/counterparty-templates'
 import { getVatRules, getAvailableVatRates } from '@/lib/invoices/vat-rules'
+import { applyOreRounding } from '@/lib/invoices/ore-rounding'
 import { fetchExchangeRate, convertToSEK } from '@/lib/currency/riksbanken'
 import { validateVatNumber } from '@/lib/vat/vies-client'
 import {
@@ -314,8 +315,17 @@ async function commitCreateInvoice(
     vatAmount += Math.round(lineTotal * itemRate / 100 * 100) / 100
   }
 
-  const total = subtotal + vatAmount
   const currency = ((params.currency as string) || 'SEK') as Currency
+
+  // Öresavrundning: round the payable total to whole kronor (SEK only, per setting)
+  const { data: roundingSettings } = await supabase
+    .from('company_settings')
+    .select('ore_rounding')
+    .eq('company_id', companyId)
+    .single()
+  const { total, roundingAmount } = applyOreRounding(
+    subtotal + vatAmount, currency, roundingSettings?.ore_rounding ?? true
+  )
 
   // Exchange rate
   let exchangeRate: number | null = null
@@ -363,6 +373,7 @@ async function commitCreateInvoice(
       vat_amount_sek: vatAmountSek,
       total,
       total_sek: totalSek,
+      rounding_amount: roundingAmount,
       vat_treatment: vatRules.treatment,
       vat_rate: isMixedRate ? null : (uniqueRates.values().next().value ?? vatRules.rate),
       moms_ruta: vatRules.momsRuta,

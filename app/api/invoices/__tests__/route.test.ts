@@ -187,6 +187,8 @@ describe('POST /api/invoices (create invoice)', () => {
 
     // Fetch customer
     enqueue({ data: customer, error: null })
+    // Fetch company_settings (ore_rounding)
+    enqueue({ data: { ore_rounding: true }, error: null })
     // RPC generate_invoice_number
     enqueue({ data: 'F-2024001' })
     // Insert invoice

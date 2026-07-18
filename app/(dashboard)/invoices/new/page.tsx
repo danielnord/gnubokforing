@@ -24,6 +24,7 @@ import { useCanWrite } from '@/lib/hooks/use-can-write'
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
 import { InvoiceReviewContent } from '@/components/invoices/InvoiceReviewContent'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
+import { applyOreRounding } from '@/lib/invoices/ore-rounding'
 import { useUnsavedChanges } from '@/lib/hooks/use-unsaved-changes'
 import CustomerForm from '@/components/customers/CustomerForm'
 import { BankDetailsSetupDialog } from '@/components/invoices/BankDetailsSetupDialog'
@@ -78,6 +79,7 @@ export default function NewInvoicePage() {
   const [isCreatingCustomer, setIsCreatingCustomer] = useState(false)
   const [hasBankDetails, setHasBankDetails] = useState<boolean | null>(null)
   const [showBankSetup, setShowBankSetup] = useState(false)
+  const [oreRounding, setOreRounding] = useState(true)
   const pendingCustomerRef = useRef<Customer | null>(null)
 
   const {
@@ -177,12 +179,13 @@ export default function NewInvoicePage() {
   async function fetchDefaultNotes() {
     const { data } = await supabase
       .from('company_settings')
-      .select('invoice_default_notes, clearing_number, account_number, bankgiro')
+      .select('invoice_default_notes, clearing_number, account_number, bankgiro, ore_rounding')
       .single()
     if (data?.invoice_default_notes) {
       setDefaultNotes(data.invoice_default_notes)
       setValue('notes', data.invoice_default_notes)
     }
+    setOreRounding(data?.ore_rounding ?? true)
     setHasBankDetails(
       !!(data?.clearing_number && data?.account_number) || !!data?.bankgiro
     )
@@ -288,7 +291,8 @@ export default function NewInvoicePage() {
     existing.vat += lineVat
     vatByRate.set(rate, existing)
   }
-  const total = subtotal + vatAmount
+  // Öresavrundning: mirror the server-side rounding so the preview matches
+  const { total, roundingAmount } = applyOreRounding(subtotal + vatAmount, watchCurrency, oreRounding)
 
   function onSubmit(data: FormData) {
     setPendingData(data)
@@ -798,6 +802,12 @@ export default function NewInvoicePage() {
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Moms</span>
                     <span>{formatCurrency(0, watchCurrency)}</span>
+                  </div>
+                )}
+                {roundingAmount !== 0 && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Öresavrundning</span>
+                    <span>{formatCurrency(roundingAmount, watchCurrency)}</span>
                   </div>
                 )}
                 <Separator />

@@ -82,6 +82,7 @@ export async function POST(
       vat_amount_sek: proforma.vat_amount_sek,
       total: proforma.total,
       total_sek: proforma.total_sek,
+      rounding_amount: proforma.rounding_amount ?? 0,
       vat_treatment: proforma.vat_treatment,
       vat_rate: proforma.vat_rate,
       moms_ruta: proforma.moms_ruta,

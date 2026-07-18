@@ -217,6 +217,7 @@ describe('POST /api/pending-operations/:id/commit', () => {
       enqueueMany([
         { data: pendingOp },                          // fetch pending op
         { data: customer },                           // fetch customer
+        { data: { ore_rounding: true } },             // fetch company_settings (öresavrundning)
         { data: '20260001' },                         // generate invoice number (rpc)
         { data: { id: 'inv-1' } },                    // insert invoice
         { data: null, error: null },                  // insert items

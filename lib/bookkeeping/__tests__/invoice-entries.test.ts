@@ -657,3 +657,144 @@ describe('createInvoicePaymentJournalEntry — exchange rate difference', () => 
     expect(totalDebit).toBe(totalCredit)
   })
 })
+
+describe('öresavrundning (3740)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('invoice rounded up books the difference as credit on 3740', async () => {
+    // Raw total 999.60 + 249.90 = 1249.50 → rounded to 1250.00 (+0.50)
+    const invoice = makeInvoice({
+      subtotal: 999.6,
+      vat_amount: 249.9,
+      total: 1250,
+      items: [
+        makeItem({ quantity: 1, unit_price: 999.6, line_total: 999.6, vat_rate: 25, vat_amount: 249.9 }),
+      ],
+    })
+
+    await createInvoiceJournalEntry(null as never, 'company-1', 'user-1', invoice)
+
+    const input = mockedCreateEntry.mock.calls[0][3]
+    expect(input.lines).toHaveLength(4)
+
+    const debit1510 = input.lines.find((l) => l.account_number === '1510')
+    expect(debit1510?.debit_amount).toBe(1250)
+
+    const rounding = input.lines.find((l) => l.account_number === '3740')
+    expect(rounding?.credit_amount).toBe(0.5)
+    expect(rounding?.debit_amount).toBe(0)
+    expect(rounding?.line_description).toBe('Öresavrundning')
+
+    const totalDebit = input.lines.reduce((sum, l) => sum + l.debit_amount, 0)
+    const totalCredit = input.lines.reduce((sum, l) => sum + l.credit_amount, 0)
+    expect(totalDebit).toBeCloseTo(totalCredit, 2)
+  })
+
+  it('invoice rounded down books the difference as debit on 3740', async () => {
+    // Raw total 999.52 + 249.88 = 1249.40 → rounded to 1249.00 (-0.40)
+    const invoice = makeInvoice({
+      subtotal: 999.52,
+      vat_amount: 249.88,
+      total: 1249,
+      items: [
+        makeItem({ quantity: 1, unit_price: 999.52, line_total: 999.52, vat_rate: 25, vat_amount: 249.88 }),
+      ],
+    })
+
+    await createInvoiceJournalEntry(null as never, 'company-1', 'user-1', invoice)
+
+    const input = mockedCreateEntry.mock.calls[0][3]
+    const rounding = input.lines.find((l) => l.account_number === '3740')
+    expect(rounding?.debit_amount).toBe(0.4)
+    expect(rounding?.credit_amount).toBe(0)
+
+    const totalDebit = input.lines.reduce((sum, l) => sum + l.debit_amount, 0)
+    const totalCredit = input.lines.reduce((sum, l) => sum + l.credit_amount, 0)
+    expect(totalDebit).toBeCloseTo(totalCredit, 2)
+  })
+
+  it('adds no 3740 line when total matches revenue + VAT exactly', async () => {
+    const invoice = makeInvoice({
+      subtotal: 1000,
+      vat_amount: 250,
+      total: 1250,
+      items: [makeItem()],
+    })
+
+    await createInvoiceJournalEntry(null as never, 'company-1', 'user-1', invoice)
+
+    const input = mockedCreateEntry.mock.calls[0][3]
+    expect(input.lines.find((l) => l.account_number === '3740')).toBeUndefined()
+  })
+
+  it('adds no 3740 line when the difference exceeds 1 SEK (data error surfaces in balance check)', async () => {
+    const invoice = makeInvoice({
+      subtotal: 999.6,
+      vat_amount: 249.9,
+      total: 1255, // 5.50 off — not öresavrundning
+      items: [
+        makeItem({ quantity: 1, unit_price: 999.6, line_total: 999.6, vat_rate: 25, vat_amount: 249.9 }),
+      ],
+    })
+
+    await createInvoiceJournalEntry(null as never, 'company-1', 'user-1', invoice)
+
+    const input = mockedCreateEntry.mock.calls[0][3]
+    expect(input.lines.find((l) => l.account_number === '3740')).toBeUndefined()
+  })
+
+  it('cash entry (kontantmetoden) books rounding on 3740', async () => {
+    const invoice = makeInvoice({
+      subtotal: 999.6,
+      vat_amount: 249.9,
+      total: 1250,
+      items: [
+        makeItem({ quantity: 1, unit_price: 999.6, line_total: 999.6, vat_rate: 25, vat_amount: 249.9 }),
+      ],
+    })
+
+    await createInvoiceCashEntry(null as never, 'company-1', 'user-1', invoice, '2024-07-01')
+
+    const input = mockedCreateEntry.mock.calls[0][3]
+    const debit1930 = input.lines.find((l) => l.account_number === '1930')
+    expect(debit1930?.debit_amount).toBe(1250)
+
+    const rounding = input.lines.find((l) => l.account_number === '3740')
+    expect(rounding?.credit_amount).toBe(0.5)
+
+    const totalDebit = input.lines.reduce((sum, l) => sum + l.debit_amount, 0)
+    const totalCredit = input.lines.reduce((sum, l) => sum + l.credit_amount, 0)
+    expect(totalDebit).toBeCloseTo(totalCredit, 2)
+  })
+
+  it('credit note reverses the rounding (debit 3740, credit 1510 at rounded total)', async () => {
+    // Credits an invoice that was rounded up 0.50 to 1250
+    const creditNote = makeInvoice({
+      invoice_number: 'KR-1001',
+      credited_invoice_id: 'inv-0',
+      subtotal: -999.6,
+      vat_amount: -249.9,
+      total: -1250,
+      items: [
+        makeItem({ quantity: -1, unit_price: 999.6, line_total: -999.6, vat_rate: 25, vat_amount: -249.9 }),
+      ],
+    })
+
+    await createCreditNoteJournalEntry(null as never, 'company-1', 'user-1', creditNote)
+
+    const input = mockedCreateEntry.mock.calls[0][3]
+
+    const credit1510 = input.lines.find((l) => l.account_number === '1510')
+    expect(credit1510?.credit_amount).toBe(1250)
+
+    const rounding = input.lines.find((l) => l.account_number === '3740')
+    expect(rounding?.debit_amount).toBe(0.5)
+    expect(rounding?.credit_amount).toBe(0)
+
+    const totalDebit = input.lines.reduce((sum, l) => sum + l.debit_amount, 0)
+    const totalCredit = input.lines.reduce((sum, l) => sum + l.credit_amount, 0)
+    expect(totalDebit).toBeCloseTo(totalCredit, 2)
+  })
+})

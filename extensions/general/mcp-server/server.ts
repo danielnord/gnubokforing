@@ -14,6 +14,7 @@ import { entrySignature, templateSignature } from '@/lib/bookkeeping/template-si
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { eventBus } from '@/lib/events/bus'
 import { getVatRules, getAvailableVatRates } from '@/lib/invoices/vat-rules'
+import { applyOreRounding } from '@/lib/invoices/ore-rounding'
 import { fetchExchangeRate, convertToSEK } from '@/lib/currency/riksbanken'
 import { generateIncomeStatement } from '@/lib/reports/income-statement'
 import {
@@ -861,7 +862,15 @@ const tools: McpTool[] = [
         const lineTotal = item.quantity * item.unit_price
         vatAmount += Math.round(lineTotal * itemRate / 100 * 100) / 100
       }
-      const total = subtotal + vatAmount
+      // Öresavrundning: mirror what the commit step will book
+      const { data: roundingSettings } = await supabase
+        .from('company_settings')
+        .select('ore_rounding')
+        .eq('company_id', companyId)
+        .single()
+      const { total, roundingAmount } = applyOreRounding(
+        subtotal + vatAmount, currency, roundingSettings?.ore_rounding ?? true
+      )
 
       // Due date from payment terms if not provided
       let dueDate = args.due_date as string | undefined
@@ -894,6 +903,7 @@ const tools: McpTool[] = [
           })),
           subtotal: Math.round(subtotal * 100) / 100,
           vat_amount: Math.round(vatAmount * 100) / 100,
+          rounding_amount: roundingAmount,
           total: Math.round(total * 100) / 100,
           currency,
           vat_treatment: vatRules.treatment,

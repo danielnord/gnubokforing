@@ -340,6 +340,7 @@ export function makeInvoice(overrides: Partial<Invoice> = {}): Invoice {
     vat_amount_sek: null,
     total: 12500,
     total_sek: null,
+    rounding_amount: 0,
     vat_treatment: 'standard_25',
     vat_rate: 25,
     moms_ruta: '10',

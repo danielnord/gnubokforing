@@ -585,6 +585,12 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
                       </div>
                     ))
                   })()}
+                  {(invoice.rounding_amount ?? 0) !== 0 && (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Öresavrundning</span>
+                      <span>{formatCurrency(invoice.rounding_amount, invoice.currency)}</span>
+                    </div>
+                  )}
                   <Separator />
                   <div className="flex justify-between font-bold text-lg">
                     <span>Totalt</span>

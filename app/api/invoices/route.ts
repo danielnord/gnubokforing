@@ -5,6 +5,7 @@ import { ensureInitialized } from '@/lib/init'
 import { CreateInvoiceSchema, CreateCreditNoteSchema } from '@/lib/api/schemas'
 import type { EntityType, AccountingMethod, Invoice, CreditNote, InvoiceDocumentType } from '@/types'
 import { getVatRules, getAvailableVatRates } from '@/lib/invoices/vat-rules'
+import { applyOreRounding } from '@/lib/invoices/ore-rounding'
 import { fetchExchangeRate, convertToSEK } from '@/lib/currency/riksbanken'
 import {
   createCreditNoteJournalEntry,
@@ -142,7 +143,18 @@ export async function POST(request: Request) {
       vatAmount += Math.round(lineTotal * itemRate / 100 * 100) / 100
     }
   }
-  const total = documentType === 'delivery_note' ? 0 : subtotal + vatAmount
+  // Öresavrundning: round the payable total to whole kronor (SEK only, per setting)
+  const { data: roundingSettings } = await supabase
+    .from('company_settings')
+    .select('ore_rounding')
+    .eq('company_id', companyId)
+    .single()
+  const oreRoundingEnabled = roundingSettings?.ore_rounding ?? true
+
+  const rawTotal = documentType === 'delivery_note' ? 0 : subtotal + vatAmount
+  const { total, roundingAmount } = documentType === 'delivery_note'
+    ? { total: 0, roundingAmount: 0 }
+    : applyOreRounding(rawTotal, invoiceInput.currency, oreRoundingEnabled)
 
   // Determine if this is a mixed-rate invoice
   const uniqueRates = new Set(invoiceInput.items.map((item) => item.vat_rate ?? vatRules.rate))
@@ -202,6 +214,7 @@ export async function POST(request: Request) {
       vat_amount_sek: documentType === 'delivery_note' ? null : vatAmountSek,
       total,
       total_sek: documentType === 'delivery_note' ? null : totalSek,
+      rounding_amount: roundingAmount,
       vat_treatment: vatRules.treatment,
       vat_rate: documentType === 'delivery_note' ? 0 : (isMixedRate ? null : (uniqueRates.values().next().value ?? vatRules.rate)),
       moms_ruta: vatRules.momsRuta,
@@ -329,6 +342,7 @@ async function createCreditNote(
       vat_amount_sek: originalInvoice.vat_amount_sek ? -Math.abs(originalInvoice.vat_amount_sek) : null,
       total: -Math.abs(originalInvoice.total),
       total_sek: originalInvoice.total_sek ? -Math.abs(originalInvoice.total_sek) : null,
+      rounding_amount: -(originalInvoice.rounding_amount ?? 0),
       // Same VAT treatment as original
       vat_treatment: originalInvoice.vat_treatment,
       vat_rate: originalInvoice.vat_rate,

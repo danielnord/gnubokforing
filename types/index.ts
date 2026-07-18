@@ -572,6 +572,10 @@ export interface Invoice {
   total: number
   total_sek: number | null
 
+  // Öresavrundning: signed rounding included in total (SEK invoices when
+  // company_settings.ore_rounding is on). subtotal + vat_amount + rounding_amount = total.
+  rounding_amount: number
+
   // VAT
   vat_treatment: VatTreatment
   vat_rate: number

@@ -2,6 +2,7 @@ import { createJournalEntry, findFiscalPeriod } from './engine'
 import { resolveSekAmount, buildCurrencyMetadata } from './currency-utils'
 import { generateSalesVatLines } from './vat-entries'
 import { getVatTreatmentForRate } from '@/lib/invoices/vat-rules'
+import { ORE_ROUNDING_ACCOUNT } from '@/lib/invoices/ore-rounding'
 import { createLogger } from '@/lib/logger'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type {
@@ -26,6 +27,26 @@ function buildInvoiceDescription(
   return counterpartyName
     ? `${prefix} ${invoiceNumber}, ${counterpartyName}`
     : `${prefix} ${invoiceNumber}`
+}
+
+/**
+ * Build a 3740 (Öres- och kronutjämning) line for a small rounding difference.
+ *
+ * `roundingIncome` is the signed öresavrundning seen from the revenue side:
+ * positive (total rounded up, customer pays more) → credit 3740,
+ * negative (rounded down) → debit 3740. Returns null when there is nothing to
+ * book, or when the difference exceeds 1 SEK — that is a data error, not
+ * öresavrundning, and should surface via the engine's balance check.
+ */
+function makeOreRoundingLine(roundingIncome: number): CreateJournalEntryLineInput | null {
+  const amount = Math.round(roundingIncome * 100) / 100
+  if (amount === 0 || Math.abs(amount) > 1) return null
+  return {
+    account_number: ORE_ROUNDING_ACCOUNT,
+    debit_amount: amount < 0 ? Math.abs(amount) : 0,
+    credit_amount: amount > 0 ? amount : 0,
+    line_description: 'Öresavrundning',
+  }
 }
 
 /**
@@ -209,9 +230,9 @@ export async function createInvoiceJournalEntry(
   }
 
   // Debit: Kundfordringar — balance guarantee: debit = sum of all credit lines
-  const totalCredits = creditLines.reduce((sum, l) => sum + l.credit_amount, 0)
+  const totalCredits = Math.round(creditLines.reduce((sum, l) => sum + l.credit_amount, 0) * 100) / 100
   const debitAmount = isForeign
-    ? Math.round(totalCredits * 100) / 100
+    ? totalCredits
     : resolveSekAmount(invoice.total, invoice.total_sek, invoice.currency, invoice.exchange_rate)
 
   lines.push({
@@ -223,6 +244,11 @@ export async function createInvoiceJournalEntry(
   })
 
   lines.push(...creditLines)
+
+  // Öresavrundning: the invoice total is rounded to whole kronor while the
+  // revenue + VAT lines stay öre-precise — book the difference on 3740
+  const roundingLine = makeOreRoundingLine(debitAmount - totalCredits)
+  if (roundingLine) lines.push(roundingLine)
 
   const input: CreateJournalEntryInput = {
     fiscal_period_id: fiscalPeriodId,
@@ -409,12 +435,20 @@ export async function createCreditNoteJournalEntry(
 
   lines.push(...debitLines)
 
-  // Credit: Kundfordringar — balance guarantee: credit = sum of all debit lines
-  const totalDebits = debitLines.reduce((sum, l) => sum + l.debit_amount, 0)
+  // Credit: Kundfordringar — matches the credit note total. When the total is
+  // öre-rounded (öresavrundning), reverse the rounding on 3740 so the entry
+  // mirrors the original invoice entry. Falls back to the sum of debit lines
+  // when the difference is more than rounding-scale (legacy data).
+  const totalDebits = Math.round(debitLines.reduce((sum, l) => sum + l.debit_amount, 0) * 100) / 100
+  const targetCredit = Math.abs(resolveSekAmount(creditNote.total, creditNote.total_sek, creditNote.currency, creditNote.exchange_rate))
+  const roundingLine = makeOreRoundingLine(totalDebits - targetCredit)
+  const creditAmount = roundingLine ? targetCredit : totalDebits
+  if (roundingLine) lines.push(roundingLine)
+
   lines.push({
     account_number: '1510',
     debit_amount: 0,
-    credit_amount: Math.round(totalDebits * 100) / 100,
+    credit_amount: creditAmount,
     line_description: `Kreditfaktura ${creditNote.invoice_number}`,
   })
 
@@ -489,15 +523,22 @@ export async function createInvoiceCashEntry(
   }
 
   // Debit: Företagskonto — balance guarantee: debit = sum of credit lines
-  const totalCredits = creditLines.reduce((sum, l) => sum + l.credit_amount, 0)
+  const totalCredits = Math.round(creditLines.reduce((sum, l) => sum + l.credit_amount, 0) * 100) / 100
+  const bankDebit = isForeign
+    ? totalCredits
+    : resolveSekAmount(invoice.total, invoice.total_sek, invoice.currency, invoice.exchange_rate)
   lines.push({
     account_number: '1930',
-    debit_amount: isForeign ? Math.round(totalCredits * 100) / 100 : resolveSekAmount(invoice.total, invoice.total_sek, invoice.currency, invoice.exchange_rate),
+    debit_amount: bankDebit,
     credit_amount: 0,
     line_description: buildInvoiceDescription('Kontantbetalning kundfaktura', invoice.invoice_number, customerName),
   })
 
   lines.push(...creditLines)
+
+  // Öresavrundning: booked total is whole kronor, revenue + VAT öre-precise
+  const roundingLine = makeOreRoundingLine(bankDebit - totalCredits)
+  if (roundingLine) lines.push(roundingLine)
 
   const input: CreateJournalEntryInput = {
     fiscal_period_id: fiscalPeriodId,
