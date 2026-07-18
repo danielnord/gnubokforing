@@ -349,6 +349,7 @@ export function makeInvoice(overrides: Partial<Invoice> = {}): Invoice {
     notes: null,
     reverse_charge_text: null,
     credited_invoice_id: null,
+    journal_entry_id: null,
     document_type: 'invoice',
     converted_from_id: null,
     paid_at: null,

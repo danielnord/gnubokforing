@@ -598,6 +598,9 @@ export interface Invoice {
   // Credit note reference
   credited_invoice_id: string | null
 
+  // Journal entry that booked the invoice (registration/credit-note entry)
+  journal_entry_id: string | null
+
   // Document type (invoice, proforma, delivery_note)
   document_type: InvoiceDocumentType
 
