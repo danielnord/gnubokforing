@@ -4,6 +4,47 @@ import { requireCompanyId } from '@/lib/company/context'
 import { requireWritePermission } from '@/lib/auth/require-write'
 
 /**
+ * GET /api/invoices/[id]
+ *
+ * Returns a single invoice with its customer and line items, scoped to the
+ * active company. Items are sorted by sort_order to match the rendering order
+ * used elsewhere (PDF, detail page).
+ */
+export async function GET(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  const { id } = await params
+  const supabase = await createClient()
+
+  const { data: { user } } = await supabase.auth.getUser()
+
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  const companyId = await requireCompanyId(supabase, user.id)
+
+  const { data: invoice, error } = await supabase
+    .from('invoices')
+    .select('*, customer:customers(*), items:invoice_items(*)')
+    .eq('id', id)
+    .eq('company_id', companyId)
+    .single()
+
+  if (error || !invoice) {
+    return NextResponse.json({ error: 'Invoice not found' }, { status: 404 })
+  }
+
+  // Sort items by sort_order for stable display (Supabase nested selects are unordered)
+  if (Array.isArray(invoice.items)) {
+    invoice.items.sort((a: { sort_order: number }, b: { sort_order: number }) => a.sort_order - b.sort_order)
+  }
+
+  return NextResponse.json({ data: invoice })
+}
+
+/**
  * DELETE /api/invoices/[id]
  *
  * Permanently deletes a draft invoice and its items.

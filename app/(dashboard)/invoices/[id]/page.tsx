@@ -18,6 +18,7 @@ import {
   CheckCircle,
   FileText,
   Download,
+  Copy,
   XCircle,
   Mail,
   ReceiptText,
@@ -448,6 +449,17 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             )}
             Ladda ner PDF
           </Button>
+          {!invoice.credited_invoice_id && (
+            <Button
+              variant="outline"
+              onClick={() => router.push(`/invoices/new?from=${invoice.id}`)}
+              disabled={!canWrite}
+              title={!canWrite ? 'Du har endast läsbehörighet i detta företag' : 'Skapa en ny faktura baserad på denna'}
+            >
+              {canWrite ? <Copy className="mr-2 h-4 w-4" /> : <Lock className="mr-2 h-4 w-4" />}
+              Kopiera
+            </Button>
+          )}
         </div>
       </div>
 

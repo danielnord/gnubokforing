@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { useForm, useFieldArray, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -27,7 +27,7 @@ import { getErrorMessage } from '@/lib/errors/get-error-message'
 import { useUnsavedChanges } from '@/lib/hooks/use-unsaved-changes'
 import CustomerForm from '@/components/customers/CustomerForm'
 import { BankDetailsSetupDialog } from '@/components/invoices/BankDetailsSetupDialog'
-import type { Customer, Currency, CreateInvoiceInput, CreateCustomerInput, InvoiceDocumentType } from '@/types'
+import type { Customer, Currency, CreateInvoiceInput, CreateCustomerInput, InvoiceDocumentType, InvoiceItem } from '@/types'
 
 const itemSchema = z.object({
   description: z.string().min(1, 'Beskrivning krävs'),
@@ -57,6 +57,8 @@ const units = ['st', 'tim', 'dag', 'månad', 'km', 'kg']
 
 export default function NewInvoicePage() {
   const router = useRouter()
+  const searchParams = useSearchParams()
+  const copyFromId = searchParams.get('from')
   const { toast } = useToast()
   const { canWrite } = useCanWrite()
   const supabase = createClient()
@@ -105,7 +107,7 @@ export default function NewInvoicePage() {
     setValue('due_date', format(addDays(new Date(), 30), 'yyyy-MM-dd'))
   }, [])
 
-  const { fields, append, remove } = useFieldArray({
+  const { fields, append, remove, replace } = useFieldArray({
     control,
     name: 'items',
   })
@@ -129,6 +131,48 @@ export default function NewInvoicePage() {
     fetchCustomers()
     fetchDefaultNotes()
   }, [])
+
+  // Pre-fill the form when creating a new invoice based on an existing one (?from=<id>).
+  // Dates stay as today/+terms; the customer selection drives due date and VAT rules.
+  useEffect(() => {
+    if (!copyFromId || customers.length === 0) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const response = await fetch(`/api/invoices/${copyFromId}`)
+        if (!response.ok) return
+        const { data } = await response.json()
+        if (cancelled || !data) return
+
+        setValue('customer_id', data.customer_id, { shouldValidate: true, shouldDirty: true })
+        setValue('currency', data.currency)
+        if (data.document_type) setValue('document_type', data.document_type)
+        if (data.your_reference) setValue('your_reference', data.your_reference)
+        if (data.our_reference) setValue('our_reference', data.our_reference)
+        if (data.notes) setValue('notes', data.notes)
+
+        const copiedItems = ((data.items as InvoiceItem[]) ?? [])
+          .slice()
+          .sort((a, b) => a.sort_order - b.sort_order)
+          .map((it) => ({
+            description: it.description,
+            quantity: it.quantity,
+            unit: it.unit || 'st',
+            unit_price: it.unit_price,
+            vat_rate: it.vat_rate ?? 25,
+          }))
+        if (copiedItems.length > 0) replace(copiedItems)
+
+        toast({
+          title: 'Kopierad',
+          description: `Uppgifter från faktura ${data.invoice_number} kopierades. Justera vid behov och skapa.`,
+        })
+      } catch {
+        // Ignore — the user can still fill in the form manually.
+      }
+    })()
+    return () => { cancelled = true }
+  }, [copyFromId, customers, setValue, replace, toast])
 
   async function fetchDefaultNotes() {
     const { data } = await supabase
