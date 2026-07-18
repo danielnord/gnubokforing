@@ -168,6 +168,10 @@ export const CreateInvoiceSchema = z.object({
   items: z.array(CreateInvoiceItemSchema).min(1, 'At least one item is required'),
 })
 
+// Draft invoice edit — same shape as create, but the document type is fixed
+// once the invoice exists.
+export const UpdateInvoiceSchema = CreateInvoiceSchema.omit({ document_type: true })
+
 export const CreateCreditNoteSchema = z.object({
   credited_invoice_id: uuid,
   reason: z.string().optional(),
